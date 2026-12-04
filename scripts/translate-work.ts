@@ -18,6 +18,7 @@ import dotenv from "dotenv"
 import {
   acceptPlainTranslation,
   DEFAULT_TRANSLATION_MODEL,
+  glossaryRepairPrompt,
   isChineseNameText,
   needsTranslation,
   plainTranslationPrompt,
@@ -387,7 +388,12 @@ async function main() {
       const plainRecovered: typeof validated.accepted = []
       const unresolved: TranslationFailure[] = []
       for (const failed of validated.failures) {
-        if (failed.reason !== "missing_key" && failed.reason !== "bad_json" && failed.reason !== "unexpected_key") {
+        if (
+          failed.reason !== "missing_key" &&
+          failed.reason !== "bad_json" &&
+          failed.reason !== "unexpected_key" &&
+          failed.reason !== "glossary_name"
+        ) {
           unresolved.push(failed)
           continue
         }
@@ -402,10 +408,13 @@ async function main() {
           continue
         }
         try {
+          const repairDraft = failed.reason === "glossary_name" ? failed.response : undefined
           const plainRaw = await generateTranslation(
             fetchImpl,
             model,
-            plainTranslationPrompt(item.source, glossaryState),
+            repairDraft
+              ? glossaryRepairPrompt(item.source, repairDraft, glossaryState)
+              : plainTranslationPrompt(item.source, glossaryState),
             requestTimestamps
           )
           const plain = acceptPlainTranslation(item, plainRaw, glossaryState)
