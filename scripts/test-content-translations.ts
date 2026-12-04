@@ -7,6 +7,7 @@ import assert from "node:assert/strict"
 import { canonicalSceneAssistantContext } from "../src/lib/content-translations/assistant-context"
 import {
   acceptPlainTranslation,
+  glossaryRepairPrompt,
   needsTranslation,
   plainTranslationPrompt,
   PROMPT_VERSION,
@@ -295,6 +296,7 @@ const repeatedToken = validateTranslationBatch(
 )
 assert.equal(repeatedToken.accepted.length, 0)
 assert.equal(repeatedToken.failures[0]?.reason, "glossary_name")
+assert.match(repeatedToken.failures[0]?.response ?? "", /Cao/)
 const fullRepeated = validateTranslationBatch(
   [{ entity_kind: "scene", entity_key: "scene_1", field_key: "title", source: "Cao Cao arrives" }],
   JSON.stringify([{ entity_kind: "scene", entity_key: "scene_1", field_key: "title", text: "Cao Cao 到来" }]),
@@ -312,6 +314,41 @@ assert.equal(shorterName.accepted[0]?.text, "刘备与董卓相会。")
 assert.equal(PROMPT_VERSION, "p0-zh-cn-v4")
 assert.match(translationPrompt([], glossary), /do not repeat the Chinese name in parentheses/)
 assert.match(plainTranslationPrompt("beyond the Wall", wallGlossary), /do not repeat the Chinese name in parentheses/)
+assert.match(plainTranslationPrompt("beyond the Wall", wallGlossary), /Translate every remaining word that contains Latin letters into Chinese/)
+const repairPrompt = glossaryRepairPrompt(
+  "Harry Potter meets a writer.",
+  "哈利·波特遇见了 J·K·罗琳。",
+  { "Harry Potter": "哈利·波特" }
+)
+assert.match(repairPrompt, /J·K/)
+assert.match(repairPrompt, /leave no A-Z letters/)
+assert.match(repairPrompt, /哈利·波特遇见了 J·K·罗琳。/)
+const initials = validateTranslationBatch(
+  [{ entity_kind: "work", entity_key: "work_1", field_key: "description", source: "Harry Potter meets the author." }],
+  JSON.stringify([
+    {
+      entity_kind: "work",
+      entity_key: "work_1",
+      field_key: "description",
+      text: "哈利·波特遇见了J·K·罗琳。",
+    },
+  ]),
+  { "Harry Potter": "哈利·波特" }
+)
+assert.equal(initials.accepted[0]?.text, "哈利·波特遇见了罗琳。")
+const intactSurname = validateTranslationBatch(
+  [{ entity_kind: "work", entity_key: "work_1", field_key: "description", source: "Harry Potter meets Rowling." }],
+  JSON.stringify([
+    {
+      entity_kind: "work",
+      entity_key: "work_1",
+      field_key: "description",
+      text: "哈利·波特遇见了 Rowling。",
+    },
+  ]),
+  { "Harry Potter": "哈利·波特" }
+)
+assert.equal(intactSurname.failures[0]?.reason, "glossary_name")
 assert.equal(translationSlotDelay([], 1_000), 0)
 assert.equal(translationSlotDelay([0], 1_000), 3_000)
 assert.equal(translationSlotDelay([0], 5_000), 0)

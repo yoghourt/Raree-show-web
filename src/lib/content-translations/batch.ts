@@ -162,6 +162,15 @@ function stripParentheticalGloss(text: string, chinese: string): string {
   return out.replace(parenOnly, chinese)
 }
 
+function stripInitialsBeforeHan(text: string): string {
+  const { masked, tokens } = protectPlaceholders(text)
+  const stripped = masked.replace(
+    /[A-Za-z](?:\s*[.·・．]\s*[A-Za-z])+(?:\s*[.·・．])?\s*(?=[\u3400-\u9fff])/g,
+    ""
+  )
+  return restorePlaceholders(stripped, tokens)
+}
+
 function glossaryLatinRemaining(source: string, text: string, glossary: Record<string, string>): boolean {
   const entries = usableGlossary(glossary)
   const visible = withoutPlaceholders(text)
@@ -174,7 +183,7 @@ function finalizeTranslation(
   item: TranslationItem,
   text: string,
   glossary: Record<string, string>
-): { ok: true; text: string } | { ok: false; reason: string } {
+): { ok: true; text: string } | { ok: false; reason: string; draft?: string } {
   const trimmed = text.trim()
   if (!trimmed) return { ok: false, reason: "empty_text" }
   if (placeholderTokens(item.source).some((token) => !trimmed.includes(token))) {
@@ -186,8 +195,18 @@ function finalizeTranslation(
     return { ok: false, reason: "placeholder" }
   }
   if (isNameField(item) && !isChineseNameText(normalized)) return { ok: false, reason: "latin_name" }
-  if (glossaryLatinRemaining(item.source, normalized, glossary)) return { ok: false, reason: "glossary_name" }
-  return { ok: true, text: normalized }
+  let repaired = normalized
+  if (glossaryLatinRemaining(item.source, normalized, glossary)) {
+    repaired = stripInitialsBeforeHan(normalized).replace(/\s{2,}/g, " ").trim()
+  }
+  if (!repaired) return { ok: false, reason: "empty_text" }
+  if (placeholderTokens(item.source).some((token) => !repaired.includes(token))) {
+    return { ok: false, reason: "placeholder" }
+  }
+  if (glossaryLatinRemaining(item.source, repaired, glossary)) {
+    return { ok: false, reason: "glossary_name", draft: repaired }
+  }
+  return { ok: true, text: repaired }
 }
 
 export function validateTranslationBatch(
@@ -247,7 +266,11 @@ export function validateTranslationBatch(
     }
     const finalized = finalizeTranslation(item, texts[0], glossary)
     if (!finalized.ok) {
-      failures.push({ ...identityOf(item), reason: finalized.reason })
+      failures.push({
+        ...identityOf(item),
+        reason: finalized.reason,
+        ...(finalized.draft ? { response: finalized.draft } : {}),
+      })
       continue
     }
     accepted.push({ ...item, text: finalized.text })
@@ -290,6 +313,26 @@ export function responseSnippet(raw: string): string {
   return raw.replace(/\s+/g, " ").trim().slice(0, 180)
 }
 
+function remainingLatinPieces(text: string): string[] {
+  const visible = withoutPlaceholders(text)
+  return [...visible.matchAll(/[A-Za-z]+(?:\s*[.·・．]\s*[A-Za-z]+)*/g)].map((match) => match[0])
+}
+
+export function glossaryRepairPrompt(source: string, draft: string, glossary: Record<string, string>): string {
+  const entries = usableGlossary(glossary).filter(([english], _index, all) => sourceMentions(source, english, all))
+  const names = entries.map(([english, chinese]) => `${english} = ${chinese}`)
+  const pieces = remainingLatinPieces(draft)
+  return [
+    "Rewrite the draft into Simplified Chinese.",
+    "Return only the translation, with no explanation and no JSON.",
+    "Keep each {token} placeholder unchanged.",
+    "The draft still contains Latin letters. Translate those words and initials into Chinese, and leave no A-Z letters.",
+    pieces.length ? `Latin letters still present:\n${pieces.join("\n")}` : "Latin letters still present:\n(none)",
+    names.length ? `Names:\n${names.join("\n")}` : "Names:\n(none)",
+    `Draft:\n${draft}`,
+  ].join("\n\n")
+}
+
 export function plainTranslationPrompt(source: string, glossary: Record<string, string>): string {
   const entries = usableGlossary(glossary).filter(([english], _index, all) => sourceMentions(source, english, all))
   const names = entries.map(([english, chinese]) => `${english} = ${chinese}`)
@@ -297,7 +340,7 @@ export function plainTranslationPrompt(source: string, glossary: Record<string, 
     "Translate the source into Simplified Chinese.",
     "Return only the translation, with no explanation and no JSON.",
     "Keep each {token} placeholder unchanged.",
-    "Write the Chinese name only. Do not leave pinyin or any other Latin letters, and do not repeat the Chinese name in parentheses.",
+    "Write the Chinese name only. Do not leave pinyin or any other Latin letters, and do not repeat the Chinese name in parentheses. Translate every remaining word that contains Latin letters into Chinese.",
     names.length ? `Names:\n${names.join("\n")}` : "Names:\n(none)",
     source,
   ].join("\n\n")
@@ -307,7 +350,7 @@ export function acceptPlainTranslation(
   item: TranslationItem,
   raw: string,
   glossary: Record<string, string> = {}
-): { ok: true; text: string } | { ok: false; reason: string } {
+): { ok: true; text: string } | { ok: false; reason: string; draft?: string } {
   const text = translationTextFromPlain(raw)
   if (text === null) return { ok: false, reason: "missing_key" }
   return finalizeTranslation(item, text, glossary)
